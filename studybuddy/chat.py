@@ -1,9 +1,20 @@
 
-from langchain_core.messages import SystemMessage, HumanMessage
-from studybuddy.llm import get_llm
 
+import os
+from dotenv import load_dotenv
+from groq import Groq
+from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
 
-# StudyBuddy personality
+load_dotenv()
+
+api_key = os.getenv("GROQ_API_KEY")
+
+if not api_key:
+    raise ValueError("Groq API key not found. Check your .env file.")
+
+client = Groq(api_key=api_key)
+MODEL = "openai/gpt-oss-120b"
+
 SYSTEM_MESSAGE = SystemMessage(
     content=(
         "You are StudyBuddy, a friendly study assistant for beginners. "
@@ -16,30 +27,42 @@ SYSTEM_MESSAGE = SystemMessage(
 
 
 def trim_history(history):
-    """Keep system message and last four messages."""
-
-    system_message = history[0]
-    recent_messages = history[1:][-4:]
-
-    return [system_message] + recent_messages
+    return [history[0]] + history[1:][-4:]
 
 
 def chat(history, user_text):
 
-    llm = get_llm()
-
-    # Add user message
     history.append(HumanMessage(content=user_text))
 
-    # Send conversation history to LLM
-    reply = llm.invoke(history)
+    messages = []
 
-    # Store AI response
+    for message in history:
+        if isinstance(message, SystemMessage):
+            role = "system"
+        elif isinstance(message, HumanMessage):
+            role = "user"
+        else:
+            role = "assistant"
+
+        messages.append({
+            "role": role,
+            "content": message.content
+        })
+
+    response = client.chat.completions.create(
+        model=MODEL,
+        messages=messages,
+        temperature=0.3
+    )
+
+    reply = AIMessage(
+        content=response.choices[0].message.content
+    )
+
     history.append(reply)
 
-    # Keep system message and last four messages
     updated_history = trim_history(history)
-    
+
     return reply.content, updated_history
 
 
@@ -51,7 +74,6 @@ if __name__ == "__main__":
     print("Type exit to stop.\n")
 
     while True:
-
         user_text = input("You: ")
 
         if user_text.lower().strip() in {"exit", "quit"}:

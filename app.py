@@ -2,10 +2,17 @@
 import streamlit as st
 
 from studybuddy.chat import chat, SYSTEM_MESSAGE
-from studybuddy.chains import study_chain, make_flashcards
+from studybuddy.chains import (
+    explain_topic,
+    revision_points,
+    make_flashcards,
+    summarise_chain,
+    map_reduce_summarise
+)
+from studybuddy.loaders import load_all
 
 
-# Page configuration
+# PAGE CONFIGURATION
 st.set_page_config(
     page_title="StudyBuddy AI",
     page_icon="📚",
@@ -15,12 +22,12 @@ st.set_page_config(
 st.title("📚 StudyBuddy AI")
 st.write("Your personal AI learning assistant!")
 
-# Sidebar
+# SIDEBAR
 st.sidebar.title("StudyBuddy Menu")
 
 mode = st.sidebar.radio(
     "Choose a mode:",
-    ["Chat", "Explain", "Flashcards"]
+    ["Chat", "Explain", "Flashcards", "Summarise My Notes"]
 )
 
 
@@ -29,11 +36,9 @@ if mode == "Chat":
 
     st.header("💬 Chat with StudyBuddy")
 
-    # Initialize chat history
     if "history" not in st.session_state:
         st.session_state.history = [SYSTEM_MESSAGE]
 
-    # Display previous messages
     for message in st.session_state.history[1:]:
         if message.type == "human":
             with st.chat_message("user"):
@@ -42,7 +47,6 @@ if mode == "Chat":
             with st.chat_message("assistant"):
                 st.write(message.content)
 
-    # Chat input
     user_text = st.chat_input("Ask me anything...")
 
     if user_text:
@@ -54,7 +58,6 @@ if mode == "Chat":
                 st.session_state.history,
                 user_text
             )
-
             st.session_state.history = updated_history
 
         with st.chat_message("assistant"):
@@ -77,16 +80,18 @@ elif mode == "Explain":
     )
 
     if st.button("Explain", type="primary"):
+
         if topic.strip():
 
             with st.spinner("Preparing your explanation..."):
-                explanation = study_chain.invoke({
-                    "topic": topic,
-                    "level": level
-                })
+                explanation = explain_topic(topic, level)
+                revision = revision_points(explanation)
 
-            st.subheader("Explanation and Revision Points")
+            st.subheader("Explanation")
             st.write(explanation)
+
+            st.subheader("Revision Points")
+            st.write(revision)
 
         else:
             st.warning("Please enter a topic.")
@@ -120,3 +125,51 @@ elif mode == "Flashcards":
 
         else:
             st.warning("Please enter a topic.")
+
+
+# DAY 8: SUMMARISE MY NOTES
+elif mode == "Summarise My Notes":
+
+    st.header("📚 Summarise My Notes")
+
+    st.write(
+        "Load your PDF and TXT study documents "
+        "from the project's data folder."
+    )
+
+    if st.button("Summarise My Notes", type="primary"):
+
+        try:
+            with st.spinner("Loading your documents..."):
+                documents = load_all("data")
+
+            if not documents:
+                st.warning("No PDF or TXT documents found in the data folder.")
+
+            else:
+                st.success(f"Loaded {len(documents)} document pages/files.")
+
+                for index, document in enumerate(documents, start=1):
+
+                    source = document.metadata.get("source", "Unknown")
+                    doc_type = document.metadata.get("type", "Unknown")
+
+                    st.subheader(f"Document {index}")
+                    st.caption(f"Source: {source} | Type: {doc_type}")
+
+                    with st.spinner(f"Summarising document {index}..."):
+
+                        if doc_type == "pdf":
+                            summary = map_reduce_summarise(
+                                document.page_content
+                            )
+                        else:
+                            summary = summarise_chain(
+                                document.page_content
+                            )
+
+                    st.write(summary)
+                    st.divider()
+
+        except Exception as error:
+            st.error(f"Something went wrong: {error}")

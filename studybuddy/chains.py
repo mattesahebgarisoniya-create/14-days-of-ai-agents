@@ -1,175 +1,154 @@
 
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.output_parsers import StrOutputParser
+import json
+import os
 
-from studybuddy.llm import get_llm
+from dotenv import load_dotenv
+from groq import Groq
 from studybuddy.schemas import FlashcardSet, QuizSet
 
+# Groq setup
+load_dotenv()
 
-# Get the Groq LLM
-llm = get_llm()
+api_key = os.getenv("GROQ_API_KEY")
 
+if not api_key:
+    raise ValueError("Groq API key not found. Check your .env file.")
 
-# =====================================
-# DAY 4: EXPLANATION CHAIN
-# =====================================
-
-explain_prompt = ChatPromptTemplate.from_messages([
-    (
-        "system",
-        "You are a helpful AI teacher. Explain topics "
-        "to a {level} learner in under 120 words."
-    ),
-    (
-        "human",
-        "Explain {topic}."
-    ),
-])
-
-explain_chain = explain_prompt | llm | StrOutputParser()
+client = Groq(api_key=api_key)
+MODEL = "openai/gpt-oss-120b"
 
 
-# =====================================
-# DAY 4: REVISION POINTS CHAIN
-# =====================================
-
-points_prompt = ChatPromptTemplate.from_template(
-    "Convert the following explanation into exactly "
-    "3 short revision bullet points:\n\n{text}"
-)
-
-
-# Two-step Study Workflow
-study_chain = (
-    explain_chain
-    | (lambda text: {"text": text})
-    | points_prompt
-    | llm
-    | StrOutputParser()
-)
+def ask_groq(prompt, temperature=0.3):
+    response = client.chat.completions.create(
+        model=MODEL,
+        messages=[
+            {"role": "system", "content": "You are a helpful AI study assistant."},
+            {"role": "user", "content": prompt}
+        ],
+        temperature=temperature
+    )
+    return response.choices[0].message.content
 
 
-# =====================================
-# DAY 5: FLASHCARD GENERATOR
-# =====================================
+# DAY 4: EXPLANATION
+def explain_topic(topic, level="college"):
+    return ask_groq(
+        f"Explain {topic} to a {level} learner in under 120 words."
+    )
 
+
+def revision_points(text):
+    return ask_groq(
+        f"Convert this explanation into exactly 3 short revision bullet points:\n\n{text}"
+    )
+
+
+def study_workflow(topic, level="college"):
+    explanation = explain_topic(topic, level)
+    revision = revision_points(explanation)
+    return explanation, revision
+
+
+# DAY 5: FLASHCARDS
 def make_flashcards(topic):
-
-    card_maker = llm.with_structured_output(FlashcardSet)
-
-    result = card_maker.invoke(
+    result = ask_groq(
         f"""
-        Create exactly 5 beginner-friendly flashcards
-        about {topic}.
+Create exactly 5 beginner-friendly flashcards about {topic}.
 
-        Each flashcard must contain:
-        - One short question
-        - One clear one-line answer.
-        """
+Return only valid JSON:
+{{
+    "topic": "{topic}",
+    "cards": [
+        {{"question": "Question", "answer": "Answer"}}
+    ]
+}}
+"""
     )
 
-    return result
+    result = result.strip()
+
+    if result.startswith("```"):
+        result = result.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+
+    data = json.loads(result)
+    return FlashcardSet.model_validate(data)
 
 
-# =====================================
-# DAY 5: QUIZ GENERATOR
-# =====================================
-
+# DAY 5: QUIZ
 def make_quiz(topic):
-
-    quiz_maker = llm.with_structured_output(QuizSet)
-
-    result = quiz_maker.invoke(
+    result = ask_groq(
         f"""
-        Create exactly 3 beginner-friendly quiz questions
-        about {topic}.
+Create exactly 3 beginner-friendly quiz questions about {topic}.
+Each question must have exactly 4 options.
 
-        Requirements:
-        - Each question must have exactly 4 options.
-        - correct_index must be between 0 and 3.
-        - Ensure the correct answer matches the index.
-        """
+Return only valid JSON:
+{{
+    "topic": "{topic}",
+    "questions": [
+        {{
+            "question": "Question",
+            "options": ["A", "B", "C", "D"],
+            "correct_index": 0
+        }}
+    ]
+}}
+"""
     )
 
-    # Validate quiz questions
-    for question in result.questions:
+    result = result.strip()
 
-        if len(question.options) != 4:
-            raise ValueError(
-                "Each question must have exactly 4 options."
-            )
+    if result.startswith("```"):
+        result = result.split("\n", 1)[1].rsplit("```", 1)[0].strip()
 
-        if not 0 <= question.correct_index <= 3:
-            raise ValueError(
-                "Invalid correct answer index."
-            )
-
-    return result
+    data = json.loads(result)
+    return QuizSet.model_validate(data)
 
 
-# =====================================
-# TESTING
-# =====================================
+# DAY 8: STUFF SUMMARIZATION
+def summarise_chain(text):
+    max_chars = 16000
+    limited_text = text[:max_chars]
 
-if __name__ == "__main__":
+    if len(text) > max_chars:
+        print("Note: Long document shortened for Stuff summarization.")
 
-    print("\n===== DAY 4: EXPLAIN CHAIN =====")
+    return ask_groq(
+        f"""
+Summarize the following document in simple English.
+Include important concepts, definitions, and key points.
 
-    explanation = explain_chain.invoke({
-        "level": "college",
-        "topic": "Artificial Intelligence"
-    })
-
-    print(explanation)
-
-
-    print("\n===== DAY 4: STUDY CHAIN =====")
-
-    revision = study_chain.invoke({
-        "level": "college",
-        "topic": "Machine Learning"
-    })
-
-    print(revision)
+DOCUMENT:
+{limited_text}
+"""
+    )
 
 
-    print("\n===== DAY 4: BATCH PROCESSING =====")
+# DAY 8: MAP-REDUCE SUMMARIZATION
+def map_reduce_summarise(text, chunk_size=3000):
 
-    topics = [
-        {"level": "college", "topic": "Tokens"},
-        {"level": "college", "topic": "Temperature"},
-        {"level": "college", "topic": "Context Window"}
+    chunks = [
+        text[i:i + chunk_size]
+        for i in range(0, len(text), chunk_size)
     ]
 
-    results = study_chain.batch(topics)
+    chunk_summaries = []
 
-    for topic, result in zip(topics, results):
-        print(f"\nTopic: {topic['topic']}")
-        print(result)
-        print("----------------------")
+    for index, chunk in enumerate(chunks, start=1):
+        print(f"Summarizing chunk {index}/{len(chunks)}...")
 
+        summary = ask_groq(
+            f"Summarize this part of the document. "
+            f"Keep all important facts and concepts:\n\n{chunk}"
+        )
 
-    print("\n===== DAY 5: FLASHCARDS =====")
+        chunk_summaries.append(summary)
 
-    flashcards = make_flashcards("Python Basics")
+    combined_summaries = "\n\n".join(chunk_summaries)
 
-    for card in flashcards.cards:
-        print("\nQ:", card.question)
-        print("A:", card.answer)
+    final_summary = ask_groq(
+        "Combine these summaries into one clear, well-organized summary. "
+        "Remove repeated points and preserve important information:\n\n"
+        + combined_summaries
+    )
 
-
-    print("\n===== DAY 5: QUIZ QUESTIONS =====")
-
-    quiz = make_quiz("Python Basics")
-
-    for index, question in enumerate(
-        quiz.questions, start=1
-    ):
-        print(f"\nQuestion {index}:")
-        print(question.question)
-
-        for option_index, option in enumerate(
-            question.options, start=1
-        ):
-            print(f"{option_index}. {option}")
-
+    return final_summary
