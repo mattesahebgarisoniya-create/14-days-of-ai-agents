@@ -1,9 +1,10 @@
-
 import torch
 import torch.nn.functional as F
 
 from transformers import AutoTokenizer, AutoModel
 from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_chroma import Chroma
+from studybuddy.loaders import load_all
 
 
 MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
@@ -68,3 +69,35 @@ def get_embeddings():
     """Return the local embedding model."""
 
     return LocalEmbeddings()
+
+
+def build_index(data_dir="data", persist_directory="./chroma_db"):
+    """Build or load the Chroma vector store without duplicating documents."""
+
+    store = Chroma(
+        collection_name="studybuddy",
+        embedding_function=get_embeddings(),
+        persist_directory=persist_directory,
+    )
+
+    # Only index documents if the store is currently empty
+    if not store.get(limit=1)["ids"]:
+        docs = load_all(data_dir)
+        chunks = split_docs(docs)
+        if chunks:
+            store.add_documents(chunks)
+            print(f"Indexed {len(chunks)} chunks into {persist_directory}.")
+    else:
+        print("Vector store already populated. Loaded existing index.")
+
+    return store
+
+
+def get_retriever(search_type="similarity", k=4, persist_directory="./chroma_db"):
+    """Return a retriever object from the Chroma vector store."""
+
+    store = build_index(persist_directory=persist_directory)
+    return store.as_retriever(
+        search_type=search_type,
+        search_kwargs={"k": k},
+    )
